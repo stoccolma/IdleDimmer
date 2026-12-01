@@ -369,22 +369,87 @@ final class FakeLock {
     }
 }
 
-/// One app icon in the extra dock.
+/// The name bubble shown above a dock icon while the pointer is over it.
+final class DockLabel {
+    static let shared = DockLabel()
+    private let panel: NSPanel
+    private let text = NSTextField(labelWithString: "")
+    private let back = NSVisualEffectView()
+    private init() {
+        panel = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        panel.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.dockWindow)) + 1)
+        panel.backgroundColor = .clear
+        panel.isOpaque = false
+        panel.hasShadow = true
+        panel.ignoresMouseEvents = true
+        panel.hidesOnDeactivate = false
+        panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
+        back.material = .popover; back.blendingMode = .behindWindow; back.state = .active
+        back.wantsLayer = true
+        back.layer?.cornerRadius = 7
+        back.layer?.cornerCurve = .continuous
+        back.layer?.masksToBounds = true
+        text.font = .systemFont(ofSize: 13)
+        text.textColor = .labelColor
+        back.addSubview(text)
+        panel.contentView = back
+    }
+    /// `anchor` is the icon's frame in screen coordinates.
+    func show(_ title: String, above anchor: NSRect) {
+        text.stringValue = title
+        text.sizeToFit()
+        let size = NSSize(width: text.frame.width + 20, height: text.frame.height + 10)
+        text.setFrameOrigin(NSPoint(x: 10, y: 5))
+        var origin = NSPoint(x: anchor.midX - size.width / 2, y: anchor.maxY + 10)
+        if let screen = NSScreen.screens.first(where: { $0.frame.contains(NSPoint(x: anchor.midX, y: anchor.midY)) }) {
+            origin.x = min(max(origin.x, screen.frame.minX + 4), screen.frame.maxX - size.width - 4)
+        }
+        panel.setFrame(NSRect(origin: origin, size: size), display: true)
+        panel.orderFrontRegardless()
+    }
+    func hide() { panel.orderOut(nil) }
+}
+
+/// One icon in the extra dock: an app, a document or folder, or the Trash.
 final class DockTile: NSView {
     static let dotSpace: CGFloat = 8
     let url: URL
     let running: Bool
     let removable: Bool
+    let isTrash: Bool
+    private let title: String
     private let icon: NSImage
     private var pressed = false
-    init(url: URL, running: Bool, removable: Bool, size: CGFloat) {
-        self.url = url; self.running = running; self.removable = removable
-        icon = NSWorkspace.shared.icon(forFile: url.path)
+    init(url: URL, running: Bool, removable: Bool, size: CGFloat, isTrash: Bool = false) {
+        self.url = url; self.running = running; self.removable = removable; self.isTrash = isTrash
+        if isTrash {
+            icon = NSImage(named: ExtraDock.trashIsFull() ? NSImage.trashFullName : NSImage.trashEmptyName) ?? NSWorkspace.shared.icon(forFile: url.path)
+            title = t("Trash", "Papperskorgen")
+        } else {
+            icon = NSWorkspace.shared.icon(forFile: url.path)
+            let name = FileManager.default.displayName(atPath: url.path)
+            title = url.pathExtension == "app" && name.hasSuffix(".app") ? String(name.dropLast(4)) : name
+        }
         super.init(frame: NSRect(x: 0, y: 0, width: size, height: size + DockTile.dotSpace))
-        toolTip = FileManager.default.displayName(atPath: url.path).replacingOccurrences(of: ".app", with: "")
+        setAccessibilityLabel(title)
     }
     required init?(coder: NSCoder) { nil }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach(removeTrackingArea)
+        // activeAlways: the dock belongs to a background app, so the default tracking would never fire.
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self, userInfo: nil))
+    }
+    override func mouseEntered(with event: NSEvent) {
+        guard let window else { return }
+        DockLabel.shared.show(title, above: window.convertToScreen(convert(bounds, to: nil)))
+    }
+    override func mouseExited(with event: NSEvent) { DockLabel.shared.hide() }
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        if newWindow == nil { DockLabel.shared.hide() }
+    }
     override func draw(_ dirtyRect: NSRect) {
         let side = bounds.width
         icon.draw(in: NSRect(x: 0, y: DockTile.dotSpace, width: side, height: side), from: .zero, operation: .sourceOver, fraction: pressed ? 0.55 : 1)
@@ -419,6 +484,14 @@ final class ExtraDock {
     private var shown = ""
     private(set) var enabled = false
     static weak var active: ExtraDock?
+    private var trashWasFull = false
+    private var ticks = 0
+    static let trashURL = FileManager.default.urls(for: .trashDirectory, in: .userDomainMask).first ?? URL(fileURLWithPath: NSHomeDirectory() + "/.Trash")
+    /// false when the Trash is empty or macOS does not let the app look inside it.
+    static func trashIsFull() -> Bool {
+        let items = (try? FileManager.default.contentsOfDirectory(atPath: trashURL.path)) ?? []
+        return items.contains { $0 != ".DS_Store" }
+    }
     init() { ExtraDock.active = self }
 
     /// false: mirror the real Dock. true: show the user's own list of apps and documents.
@@ -464,7 +537,9 @@ final class ExtraDock {
     func tick() {
         guard enabled else { return }
         let now = targets().map { NSStringFromRect($0.frame) }.joined()
-        if now != shown { rebuild() }
+        ticks += 1
+        let trashChanged = ticks % 6 == 0 && !panels.isEmpty && ExtraDock.trashIsFull() != trashWasFull
+        if now != shown || trashChanged { rebuild() }
     }
 
     static func apps() -> (pinned: [URL], others: [URL], running: Set<String>) {
@@ -497,8 +572,9 @@ final class ExtraDock {
     /// The dock bar itself, sized to its contents and no wider than `maxWidth`.
     static func makeBar(maxWidth: CGFloat) -> NSView {
         let (pinned, others, running) = apps()
-        let count = CGFloat(max(pinned.count + others.count, 1))
-        let pad: CGFloat = 8, gap: CGFloat = 4, divider: CGFloat = others.isEmpty ? 0 : 13
+        let count = CGFloat(pinned.count + others.count + 1)   // + Trash
+        let pad: CGFloat = 8, gap: CGFloat = 4, dividerWidth: CGFloat = 13
+        let divider = dividerWidth * (others.isEmpty ? 1 : 2)
         var size = tileSize()
         let fit = (maxWidth - 2 * pad - divider - gap * (count - 1)) / max(count, 1)
         if fit < size { size = max(fit.rounded(.down), 16) }
@@ -514,19 +590,24 @@ final class ExtraDock {
         bar.layer?.borderColor = NSColor.white.withAlphaComponent(0.22).cgColor
         let key: (URL) -> String = { $0.resolvingSymlinksInPath().standardizedFileURL.path }
         var x = pad
-        for (index, url) in (pinned + others).enumerated() {
-            if index == pinned.count && !others.isEmpty {
-                let line = NSView(frame: NSRect(x: x + 4, y: DockTile.dotSpace + 4 + size * 0.1, width: 1, height: size * 0.8))
-                line.wantsLayer = true
-                line.layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(0.25).cgColor
-                bar.addSubview(line)
-                x += divider
-            }
-            let tile = DockTile(url: url, running: running.contains(key(url)), removable: usesCustomItems && index < pinned.count, size: size)
+        func addDivider() {
+            let line = NSView(frame: NSRect(x: x + 4, y: DockTile.dotSpace + 4 + size * 0.1, width: 1, height: size * 0.8))
+            line.wantsLayer = true
+            line.layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(0.25).cgColor
+            bar.addSubview(line)
+            x += dividerWidth
+        }
+        func add(_ tile: DockTile) {
             tile.setFrameOrigin(NSPoint(x: x, y: 4))
             bar.addSubview(tile)
             x += size + gap
         }
+        for (index, url) in (pinned + others).enumerated() {
+            if index == pinned.count { addDivider() }
+            add(DockTile(url: url, running: running.contains(key(url)), removable: usesCustomItems && index < pinned.count, size: size))
+        }
+        addDivider()
+        add(DockTile(url: trashURL, running: false, removable: false, size: size, isTrash: true))
         return bar
     }
 
@@ -535,6 +616,7 @@ final class ExtraDock {
         panels = []
         let screens = targets()
         shown = screens.map { NSStringFromRect($0.frame) }.joined()
+        trashWasFull = ExtraDock.trashIsFull()
         DebugLog.shared.write("extra dock enabled=\(enabled) screens=\(NSScreen.screens.count) shownOn=\(screens.count) custom=\(ExtraDock.usesCustomItems)")
         for screen in screens {
             let bar = ExtraDock.makeBar(maxWidth: screen.frame.width - 24)
@@ -647,7 +729,7 @@ final class Controller: NSObject, NSApplicationDelegate {
             self.previousIdle = self.idle()
         }
         item.menu = menu
-        DebugLog.shared.write("launch build=2026-12-01-extra-dock pid=\(ProcessInfo.processInfo.processIdentifier)")
+        DebugLog.shared.write("launch build=2026-12-01-dock-labels pid=\(ProcessInfo.processInfo.processIdentifier)")
         previousIdle = idle()
         // Starting the utility never immediately dims a long-idle desktop.
         waitForActivity = previousIdle >= delay

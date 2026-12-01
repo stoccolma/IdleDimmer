@@ -77,3 +77,5 @@ Validering: användaren låste och låste upp med nya versionen medan Chrome had
 Validering: påslagen med två skärmar (inbyggd + extern ovanför); skärmdump av den externa visade dockan med 40 fästa appar och prickar under de som kördes. Inte provat: klick på ikonerna, eget urval via menyn, högerklick för att ta bort, och hur den beter sig med dold Dock eller helskärmsappar.
 
 Fälla vid test: sandlådetestet 2026-11-14 lämnade `~/Library/Containers/local.idledimmer`, vilket fick `defaults write local.idledimmer` att skriva dit i stället för till `~/Library/Preferences`.
+
+Tillägg samma dag: namnskylt ovanför ikonen under pekaren (`DockLabel`, spårningsyta med `activeAlways` eftersom appen är en bakgrundsapp och vanliga tooltips aldrig visas) och papperskorgen sist i raden (klick öppnar den i Finder; full/tom ikon om macOS låter appen läsa `~/.Trash`, annars alltid tom). Skärmdump bekräftar att papperskorgen ritas. Namnskylten och klick på papperskorgen är inte provade: de kräver en riktig muspekare.
