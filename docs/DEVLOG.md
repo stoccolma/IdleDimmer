@@ -69,3 +69,11 @@ Två låsningar slutade med omstart eftersom koden inte togs emot. Debugloggen v
 Åtgärd: `FakeLock.watchdog()` körs två gånger i sekunden, slår på filtret igen om macOS stängt av det, och går till reservläge när filtret är av eller säker inmatning är på. I reservläget blir täckfönstret nyckelfönster och läser koden via vanliga tangenthändelser. Tangenttryck äldre än 15 sekunder räknas inte in i koden. Varje kodförsök loggas (utan kod och längd).
 
 Validering: användaren låste och låste upp med nya versionen medan Chrome hade säker inmatning på och rapporterade att det fungerade. Loggraderna från det testet har roterats bort, så att reservläget faktiskt var aktivt då är inte bekräftat i efterhand. En låsning 2026-11-30 med två skärmar låstes upp normalt (reservläge av).
+
+## Docka på övriga skärmar (2026-12-01)
+
+`ExtraDock` ritar en egen docka (NSPanel på docknivå, NSVisualEffectView) längst ner på varje skärm som inte har Apples docka. Vilken skärm som har den riktiga dockan avgörs av var `visibleFrame` är indragen; är dockan dold antas huvudskärmen. Innehållet är antingen `persistent-apps` ur `com.apple.dock` (plus Finder först) eller en egen lista i `extraDockItems`. Ikonstorleken följer Dockans `tilesize` och krymper så att raden får plats på skärmen. Uppdateras vid appstart/-avslut, ändrade dockinställningar och ändrad skärmuppsättning.
+
+Validering: påslagen med två skärmar (inbyggd + extern ovanför); skärmdump av den externa visade dockan med 40 fästa appar och prickar under de som kördes. Inte provat: klick på ikonerna, eget urval via menyn, högerklick för att ta bort, och hur den beter sig med dold Dock eller helskärmsappar.
+
+Fälla vid test: sandlådetestet 2026-11-14 lämnade `~/Library/Containers/local.idledimmer`, vilket fick `defaults write local.idledimmer` att skriva dit i stället för till `~/Library/Preferences`.

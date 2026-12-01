@@ -19,6 +19,8 @@ The menu is in English or Swedish, following the system language.
 
 **Wrong-code clip.** A wrong code starts a 20-second camera recording with sound, saved to `~/Movies/IdleDimmer`. When you unlock, a warning lists the attempts and links to the folder.
 
+**Dock on other screens.** macOS shows the Dock on one display at a time. *Dock on other screens* draws a plain look-alike on every display the real Dock is not on: app icons, a dot under running apps, click to open or switch. Under *Dock contents* choose between the same apps as the real Dock or your own selection of apps, documents and folders (right-click an icon to remove it). Apps that are running but not in the list are shown after a divider. There is no magnification, trash, badges or drag-to-reorder, and windows do not make room for it the way they do for the real Dock.
+
 Menu bar icon: orange when keep awake is running, green when automatic dimming is on, white when both are off.
 
 ## Install

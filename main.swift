@@ -369,11 +369,199 @@ final class FakeLock {
     }
 }
 
+/// One app icon in the extra dock.
+final class DockTile: NSView {
+    static let dotSpace: CGFloat = 8
+    let url: URL
+    let running: Bool
+    let removable: Bool
+    private let icon: NSImage
+    private var pressed = false
+    init(url: URL, running: Bool, removable: Bool, size: CGFloat) {
+        self.url = url; self.running = running; self.removable = removable
+        icon = NSWorkspace.shared.icon(forFile: url.path)
+        super.init(frame: NSRect(x: 0, y: 0, width: size, height: size + DockTile.dotSpace))
+        toolTip = FileManager.default.displayName(atPath: url.path).replacingOccurrences(of: ".app", with: "")
+    }
+    required init?(coder: NSCoder) { nil }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func draw(_ dirtyRect: NSRect) {
+        let side = bounds.width
+        icon.draw(in: NSRect(x: 0, y: DockTile.dotSpace, width: side, height: side), from: .zero, operation: .sourceOver, fraction: pressed ? 0.55 : 1)
+        if running {
+            NSColor.labelColor.withAlphaComponent(0.8).setFill()
+            NSBezierPath(ovalIn: NSRect(x: side / 2 - 2, y: 1.5, width: 4, height: 4)).fill()
+        }
+    }
+    override func mouseDown(with event: NSEvent) { pressed = true; needsDisplay = true }
+    override func mouseUp(with event: NSEvent) {
+        pressed = false; needsDisplay = true
+        guard bounds.contains(convert(event.locationInWindow, from: nil)) else { return }
+        if url.pathExtension == "app" { NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration()) }
+        else { NSWorkspace.shared.open(url) }
+    }
+    override func menu(for event: NSEvent) -> NSMenu? {
+        guard removable else { return nil }
+        let menu = NSMenu()
+        let entry = NSMenuItem(title: t("Remove from this dock", "Ta bort från den här dockan"), action: #selector(removeFromDock), keyEquivalent: "")
+        entry.target = self
+        menu.addItem(entry)
+        return menu
+    }
+    @objc private func removeFromDock() { ExtraDock.setCustomItems(ExtraDock.customItems().filter { $0 != url.path }) }
+}
+
+/// A plain copy of the Dock on every screen the real Dock is not on: the same pinned apps
+/// plus whatever else is running. Click to open or switch. No magnification, folders or trash.
+final class ExtraDock {
+    private var panels: [NSPanel] = []
+    private var observers: [NSObjectProtocol] = []
+    private var shown = ""
+    private(set) var enabled = false
+    static weak var active: ExtraDock?
+    init() { ExtraDock.active = self }
+
+    /// false: mirror the real Dock. true: show the user's own list of apps and documents.
+    static var usesCustomItems: Bool {
+        get { UserDefaults.standard.bool(forKey: "extraDockCustom") }
+        set { UserDefaults.standard.set(newValue, forKey: "extraDockCustom"); active?.rebuild() }
+    }
+    static func customItems() -> [String] { UserDefaults.standard.stringArray(forKey: "extraDockItems") ?? [] }
+    static func setCustomItems(_ paths: [String]) {
+        var seen = Set<String>()
+        UserDefaults.standard.set(paths.filter { seen.insert($0).inserted }, forKey: "extraDockItems")
+        active?.rebuild()
+    }
+
+    func setEnabled(_ on: Bool) {
+        guard on != enabled else { return }
+        enabled = on
+        observers.forEach { NSWorkspace.shared.notificationCenter.removeObserver($0); DistributedNotificationCenter.default().removeObserver($0); NotificationCenter.default.removeObserver($0) }
+        observers = []
+        if on {
+            let rebuild: (Notification) -> Void = { [weak self] _ in DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { self?.rebuild() } }
+            for name in [NSWorkspace.didLaunchApplicationNotification, NSWorkspace.didTerminateApplicationNotification] {
+                observers.append(NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: .main, using: rebuild))
+            }
+            observers.append(DistributedNotificationCenter.default().addObserver(forName: Notification.Name("com.apple.dock.prefchanged"), object: nil, queue: .main, using: rebuild))
+            observers.append(NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main, using: rebuild))
+        }
+        rebuild()
+    }
+
+    /// Screens without the real Dock. The Dock reserves space on the screen it is on; when it is
+    /// hidden nothing shows where it lives, so the primary screen is assumed.
+    private func targets() -> [NSScreen] {
+        let screens = NSScreen.screens
+        guard enabled, screens.count > 1 else { return [] }
+        let withDock = screens.filter { s in
+            s.visibleFrame.minY - s.frame.minY > 10 || s.visibleFrame.minX - s.frame.minX > 10 || s.frame.maxX - s.visibleFrame.maxX > 10
+        }
+        let real = withDock.isEmpty ? [screens[0]] : withDock
+        return screens.filter { s in !real.contains { $0 === s } }
+    }
+    /// Called twice a second: follow the real Dock when it moves to another screen.
+    func tick() {
+        guard enabled else { return }
+        let now = targets().map { NSStringFromRect($0.frame) }.joined()
+        if now != shown { rebuild() }
+    }
+
+    static func apps() -> (pinned: [URL], others: [URL], running: Set<String>) {
+        var pinned: [URL] = []
+        if usesCustomItems {
+            pinned = customItems().filter { FileManager.default.fileExists(atPath: $0) }.map { URL(fileURLWithPath: $0) }
+        } else {
+            CFPreferencesAppSynchronize("com.apple.dock" as CFString)
+            let entries = CFPreferencesCopyAppValue("persistent-apps" as CFString, "com.apple.dock" as CFString) as? [[String: Any]] ?? []
+            pinned = [URL(fileURLWithPath: "/System/Library/CoreServices/Finder.app")]
+            for entry in entries {
+                guard let tile = entry["tile-data"] as? [String: Any], let file = tile["file-data"] as? [String: Any],
+                      let text = file["_CFURLString"] as? String,
+                      let url = text.hasPrefix("file:") ? URL(string: text) : URL(fileURLWithPath: text),
+                      FileManager.default.fileExists(atPath: url.path) else { continue }
+                pinned.append(url)
+            }
+        }
+        let key: (URL) -> String = { $0.resolvingSymlinksInPath().standardizedFileURL.path }
+        let live = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular }.compactMap(\.bundleURL)
+        let pinnedKeys = Set(pinned.map(key))
+        var seen = Set<String>()
+        let others = live.filter { !pinnedKeys.contains(key($0)) && seen.insert(key($0)).inserted }
+        return (pinned, others, Set(live.map(key)))
+    }
+    static func tileSize() -> CGFloat {
+        let stored = (CFPreferencesCopyAppValue("tilesize" as CFString, "com.apple.dock" as CFString) as? NSNumber)?.doubleValue ?? 48
+        return CGFloat(min(max(stored, 28), 96))
+    }
+    /// The dock bar itself, sized to its contents and no wider than `maxWidth`.
+    static func makeBar(maxWidth: CGFloat) -> NSView {
+        let (pinned, others, running) = apps()
+        let count = CGFloat(max(pinned.count + others.count, 1))
+        let pad: CGFloat = 8, gap: CGFloat = 4, divider: CGFloat = others.isEmpty ? 0 : 13
+        var size = tileSize()
+        let fit = (maxWidth - 2 * pad - divider - gap * (count - 1)) / max(count, 1)
+        if fit < size { size = max(fit.rounded(.down), 16) }
+        let height = size + DockTile.dotSpace + 10
+        let width = 2 * pad + count * size + gap * (count - 1) + divider
+        let bar = NSVisualEffectView(frame: NSRect(x: 0, y: 0, width: width, height: height))
+        bar.material = .popover; bar.blendingMode = .behindWindow; bar.state = .active
+        bar.wantsLayer = true
+        bar.layer?.cornerRadius = height * 0.3
+        bar.layer?.cornerCurve = .continuous
+        bar.layer?.masksToBounds = true
+        bar.layer?.borderWidth = 1
+        bar.layer?.borderColor = NSColor.white.withAlphaComponent(0.22).cgColor
+        let key: (URL) -> String = { $0.resolvingSymlinksInPath().standardizedFileURL.path }
+        var x = pad
+        for (index, url) in (pinned + others).enumerated() {
+            if index == pinned.count && !others.isEmpty {
+                let line = NSView(frame: NSRect(x: x + 4, y: DockTile.dotSpace + 4 + size * 0.1, width: 1, height: size * 0.8))
+                line.wantsLayer = true
+                line.layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(0.25).cgColor
+                bar.addSubview(line)
+                x += divider
+            }
+            let tile = DockTile(url: url, running: running.contains(key(url)), removable: usesCustomItems && index < pinned.count, size: size)
+            tile.setFrameOrigin(NSPoint(x: x, y: 4))
+            bar.addSubview(tile)
+            x += size + gap
+        }
+        return bar
+    }
+
+    func rebuild() {
+        panels.forEach { $0.orderOut(nil) }
+        panels = []
+        let screens = targets()
+        shown = screens.map { NSStringFromRect($0.frame) }.joined()
+        DebugLog.shared.write("extra dock enabled=\(enabled) screens=\(NSScreen.screens.count) shownOn=\(screens.count) custom=\(ExtraDock.usesCustomItems)")
+        for screen in screens {
+            let bar = ExtraDock.makeBar(maxWidth: screen.frame.width - 24)
+            let origin = NSPoint(x: screen.frame.midX - bar.frame.width / 2, y: screen.frame.minY + 6)
+            let panel = NSPanel(contentRect: NSRect(origin: origin, size: bar.frame.size), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+            panel.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.dockWindow)))
+            panel.backgroundColor = .clear
+            panel.isOpaque = false
+            panel.hasShadow = true
+            panel.hidesOnDeactivate = false
+            panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
+            panel.contentView = bar
+            panel.orderFrontRegardless()
+            panels.append(panel)
+        }
+    }
+}
+
 final class Controller: NSObject, NSApplicationDelegate {
     let brightness = Brightness()
     let keepAwake = KeepAwake()
     let fakeLock = FakeLock()
     let intruderCam = IntruderCam()
+    let extraDock = ExtraDock()
+    var dockItem: NSMenuItem!
+    var dockMirrorItem: NSMenuItem!
+    var dockCustomItem: NSMenuItem!
     var lockStartedKeepAwake = false
     var awakeItem: NSMenuItem!
     var item: NSStatusItem!
@@ -421,6 +609,23 @@ final class Controller: NSObject, NSApplicationDelegate {
         _ = add(t("Set unlock code…", "Ställ in upplåsningskod…"), "key", #selector(chooseCode))
         _ = add(t("Show wrong-code clips", "Visa filmer från fel kod"), "video", #selector(openClips))
         menu.addItem(.separator())
+        dockItem = add(t("Dock on other screens", "Docka på övriga skärmar"), "dock.rectangle", #selector(toggleDock))
+        extraDock.setEnabled(UserDefaults.standard.bool(forKey: "extraDock"))
+        let contents = add(t("Dock contents", "Dockans innehåll"), "square.grid.2x2", nil)
+        let choices = NSMenu()
+        func choice(_ title: String, _ action: Selector) -> NSMenuItem {
+            let entry = NSMenuItem(title: title, action: action, keyEquivalent: "")
+            entry.target = self; choices.addItem(entry)
+            return entry
+        }
+        dockMirrorItem = choice(t("Same as the Dock", "Samma som Dockan"), #selector(dockMirror))
+        dockCustomItem = choice(t("My own selection", "Eget urval"), #selector(dockCustom))
+        choices.addItem(.separator())
+        _ = choice(t("Add apps or documents…", "Lägg till appar eller dokument…"), #selector(dockAdd))
+        _ = choice(t("Clear my selection", "Töm eget urval"), #selector(dockClear))
+        contents.submenu = choices
+        updateDockMenu()
+        menu.addItem(.separator())
         debugItem = add(t("Debug logging", "Debugloggning"), "ladybug", #selector(toggleDebug))
         debugItem.state = DebugLog.shared.enabled ? .on : .off
         _ = add(t("Open debug log", "Öppna debugloggen"), "doc.text", #selector(openLog))
@@ -442,7 +647,7 @@ final class Controller: NSObject, NSApplicationDelegate {
             self.previousIdle = self.idle()
         }
         item.menu = menu
-        DebugLog.shared.write("launch build=2026-11-16-lock-watchdog pid=\(ProcessInfo.processInfo.processIdentifier)")
+        DebugLog.shared.write("launch build=2026-12-01-extra-dock pid=\(ProcessInfo.processInfo.processIdentifier)")
         previousIdle = idle()
         // Starting the utility never immediately dims a long-idle desktop.
         waitForActivity = previousIdle >= delay
@@ -462,6 +667,7 @@ final class Controller: NSObject, NSApplicationDelegate {
         if DebugLog.shared.enabled && Date().timeIntervalSince(lastSample) >= 5 { snapshot() }
         fakeLock.updateClock()
         fakeLock.watchdog()
+        extraDock.tick()
         if restorePending { restore() }
         let now = idle()
         guard now.isFinite, now >= 0 else { return }
@@ -587,6 +793,36 @@ final class Controller: NSObject, NSApplicationDelegate {
         alert.addButton(withTitle: t("Show clips", "Visa filmer")); alert.addButton(withTitle: "OK")
         if alert.runModal() == .alertFirstButtonReturn { openClips() }
     }
+    func updateDockMenu() {
+        dockItem.state = extraDock.enabled ? .on : .off
+        dockMirrorItem.state = ExtraDock.usesCustomItems ? .off : .on
+        dockCustomItem.state = ExtraDock.usesCustomItems ? .on : .off
+    }
+    @objc func toggleDock() {
+        extraDock.setEnabled(!extraDock.enabled)
+        UserDefaults.standard.set(extraDock.enabled, forKey: "extraDock")
+        updateDockMenu()
+    }
+    @objc func dockMirror() { ExtraDock.usesCustomItems = false; updateDockMenu() }
+    @objc func dockCustom() {
+        if ExtraDock.customItems().isEmpty { dockAdd() } else { ExtraDock.usesCustomItems = true }
+        updateDockMenu()
+    }
+    @objc func dockAdd() {
+        NSApp.activate(ignoringOtherApps: true)
+        let panel = NSOpenPanel()
+        panel.message = t("Choose apps or documents for the extra dock", "Välj appar eller dokument till den extra dockan")
+        panel.prompt = t("Add", "Lägg till")
+        panel.allowsMultipleSelection = true
+        panel.canChooseDirectories = true
+        panel.treatsFilePackagesAsDirectories = false
+        panel.directoryURL = URL(fileURLWithPath: "/Applications")
+        guard panel.runModal() == .OK, !panel.urls.isEmpty else { return }
+        ExtraDock.setCustomItems(ExtraDock.customItems() + panel.urls.map(\.path))
+        ExtraDock.usesCustomItems = true
+        updateDockMenu()
+    }
+    @objc func dockClear() { ExtraDock.setCustomItems([]); ExtraDock.usesCustomItems = false; updateDockMenu() }
     @objc func openClips() {
         try? FileManager.default.createDirectory(at: IntruderCam.folder, withIntermediateDirectories: true)
         NSWorkspace.shared.open(IntruderCam.folder)
@@ -628,7 +864,20 @@ final class Controller: NSObject, NSApplicationDelegate {
     func applicationWillTerminate(_ notification: Notification) { timer?.invalidate(); fakeLock.unlock(); keepAwake.stop(); restore() }
 }
 
-if let flag = CommandLine.arguments.firstIndex(of: "--camera-test") {
+if let flag = CommandLine.arguments.firstIndex(of: "--dock-snapshot"), CommandLine.arguments.count > flag + 1 {
+    // Draws the extra dock's contents to a PNG (without the blur) to check layout.
+    _ = NSApplication.shared
+    let bar = ExtraDock.makeBar(maxWidth: 1800)
+    let host = NSView(frame: bar.frame.insetBy(dx: -12, dy: -12))
+    host.wantsLayer = true
+    host.layer?.backgroundColor = NSColor(white: 0.25, alpha: 1).cgColor
+    bar.setFrameOrigin(NSPoint(x: 12, y: 12)); host.addSubview(bar)
+    let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds)!
+    host.cacheDisplay(in: host.bounds, to: rep)
+    try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: CommandLine.arguments[flag + 1]))
+    let (pinned, others, running) = ExtraDock.apps()
+    print("pinned=\(pinned.count) others=\(others.count) running=\(running.count) tile=\(ExtraDock.tileSize()) size=\(bar.frame.size)")
+} else if let flag = CommandLine.arguments.firstIndex(of: "--camera-test") {
     // Records a short clip exactly as a wrong code would, then prints the file path.
     let seconds = CommandLine.arguments.dropFirst(flag + 1).first.flatMap(Double.init) ?? 3
     print("camera authorization=\(AVCaptureDevice.authorizationStatus(for: .video).rawValue) (3 = allowed)")
