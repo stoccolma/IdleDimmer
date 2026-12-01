@@ -79,3 +79,7 @@ Validering: påslagen med två skärmar (inbyggd + extern ovanför); skärmdump 
 Fälla vid test: sandlådetestet 2026-11-14 lämnade `~/Library/Containers/local.idledimmer`, vilket fick `defaults write local.idledimmer` att skriva dit i stället för till `~/Library/Preferences`.
 
 Tillägg samma dag: namnskylt ovanför ikonen under pekaren (`DockLabel`, spårningsyta med `activeAlways` eftersom appen är en bakgrundsapp och vanliga tooltips aldrig visas) och papperskorgen sist i raden (klick öppnar den i Finder; full/tom ikon om macOS låter appen läsa `~/.Trash`, annars alltid tom). Skärmdump bekräftar att papperskorgen ritas. Namnskylten och klick på papperskorgen är inte provade: de kräver en riktig muspekare.
+
+Tillägg 2: eget urval lagras som `extraDockEntries` (fil, mellanrum eller samling med namn och sökvägar); äldre `extraDockItems` läses fortfarande. "Eget urval" börjar som en kopia av Apples docka. `DockBar` tar emot släppta filer och lägger dem där de släpps, eller i samlingen under pekaren. Samlingar ritas som en platta med upp till fyra småikoner och öppnas i `GroupPopup`. Avståndet mellan ikoner är `extraDockGap`.
+
+Validering: provritning med testinställningar visade fil, mellanrum, samling med tre ikoner, tom samling och dokument korrekt; skärmdump av riktiga dockan efter installation. Inte provat (kräver muspekare): dra och släpp, samlingens popup, högerklicksmenyerna, namnskylten, och menyvalen för samling, mellanrum och avstånd.

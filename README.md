@@ -19,7 +19,14 @@ The menu is in English or Swedish, following the system language.
 
 **Wrong-code clip.** A wrong code starts a 20-second camera recording with sound, saved to `~/Movies/IdleDimmer`. When you unlock, a warning lists the attempts and links to the folder.
 
-**Dock on other screens.** macOS shows the Dock on one display at a time. *Dock on other screens* draws a plain look-alike on every display the real Dock is not on: app icons, a dot under running apps, the name above the icon under the pointer, and the Trash at the end. Click to open or switch. Under *Dock contents* choose between the same apps as the real Dock or your own selection of apps, documents and folders (right-click an icon to remove it). Apps that are running but not in the list are shown after a divider. There is no magnification, badges or drag-to-reorder, nothing can be dragged onto the Trash, and windows do not make room for it the way they do for the real Dock.
+**Dock on other screens.** macOS shows the Dock on one display at a time. *Dock on other screens* draws a plain look-alike on every display the real Dock is not on: icons, a dot under running apps, the name above the icon under the pointer, and the Trash at the end. Click to open or switch. Under *Dock contents* choose what it shows:
+
+- *Same as the Dock* mirrors the real Dock's apps.
+- *My own selection* starts as a copy of the real Dock that you then edit: drag apps, documents or folders onto the bar to add them where you drop, add spacers, and right-click an icon to remove it.
+- *New collection…* makes a named group (Utils, Design, …) that shows up as one icon; click it to open its contents, drop files on it to fill it.
+- *Icon spacing* sets the gap between icons.
+
+Apps that are running but not in the list are shown after a divider. There is no magnification, badges or reordering by dragging, nothing can be dragged onto the Trash, and windows do not make room for it the way they do for the real Dock.
 
 Menu bar icon: orange when keep awake is running, green when automatic dimming is on, white when both are off.
 
