@@ -52,7 +52,7 @@ Dimming and keep awake need no permissions.
 - **Forgotten code:** restart the Mac, or run `killall IdleDimmer` over ssh.
 - **The camera's green light is on while recording** and cannot be hidden. Recording people may be regulated where you live; that is your responsibility.
 - **Private API.** Brightness is set through Apple's private DisplayServices framework, which can change in any macOS update. It only works on the built-in display.
-- **Secure input.** While another app has a password field focused, macOS can keep key presses away from the lock's filter.
+- **Secure input.** While another app has a password field focused, macOS keeps key presses away from the lock's filter. The lock checks for this twice a second and then takes keyboard focus itself so the code can still be typed; an agent working underneath loses the keyboard while that lasts.
 - **Not everything is tested.** Verified with the lock on: screenshots, browser automation through the Claude in Chrome extension, and typing into a native app with Claude's background computer use. Not verified: agents that take over the whole screen, and ChatGPT.
 - If the app crashes while the display is dimmed, restore brightness with the keyboard keys.
 

@@ -61,3 +61,11 @@ Validering: kompilerar, Info.plist giltig. `--camera-test` från agentens skal h
 Ljud och varning vid upplåsning: kompilerar, Info.plist giltig; inte körda på skrivbordet.
 
 2026-11-14, kört på skrivbordet: användaren bekräftade att låset täcker skärmen, att Cmd-Tab och övrig fysisk inmatning stoppas, att upplåsning med kod fungerar, att filmen spelas in och att varningen visas. Med låset på tog Claude skärmdumpar av Chrome och TextEdit (låsbilden syntes inte), navigerade och läste text via Chrome-tillägget och skrev text i TextEdit i bakgrundsläge, inklusive ett tabbtryck som rå tangentinmatning; se docs/decoy-lock-test.txt. Inte testat: styrning av hela skärmen (händelser postade på sessionsnivå, den väg filtrets pid-kontroll gäller) och ChatGPT.
+
+## Upplåsning som slutade ta emot koden (2026-11-16)
+
+Två låsningar slutade med omstart eftersom koden inte togs emot. Debugloggen visade att appen levde men att inga kodförsök registrerades. En observatör visade senare att Chrome slog på säker inmatning (lösenordsfält i fokus) och behöll den över appbyten; i det läget levererar macOS inga tangenttryck till en event tap. Orsaken är trolig, inte bevisad: felet fångades aldrig i stunden.
+
+Åtgärd: `FakeLock.watchdog()` körs två gånger i sekunden, slår på filtret igen om macOS stängt av det, och går till reservläge när filtret är av eller säker inmatning är på. I reservläget blir täckfönstret nyckelfönster och läser koden via vanliga tangenthändelser. Tangenttryck äldre än 15 sekunder räknas inte in i koden. Varje kodförsök loggas (utan kod och längd).
+
+Validering: användaren låste och låste upp med nya versionen medan Chrome hade säker inmatning på och rapporterade att det fungerade. Loggraderna från det testet har roterats bort, så att reservläget faktiskt var aktivt då är inte bekräftat i efterhand. En låsning 2026-11-30 med två skärmar låstes upp normalt (reservläge av).

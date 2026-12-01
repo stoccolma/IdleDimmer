@@ -1,5 +1,6 @@
 import AVFoundation
 import AppKit
+import Carbon.HIToolbox
 import CoreGraphics
 import CryptoKit
 import Darwin
@@ -146,10 +147,22 @@ final class IntruderCam: NSObject, AVCaptureFileOutputRecordingDelegate {
     }
 }
 
+/// Cover window. Normally it never takes focus; in fallback mode it becomes key and reads the code itself.
+final class LockPanel: NSPanel {
+    var onKey: ((Int64, String, Bool) -> Void)?
+    override var canBecomeKey: Bool { true }
+    override func keyDown(with event: NSEvent) {
+        onKey?(Int64(event.keyCode), event.characters ?? "", !event.modifierFlags.intersection([.command, .control]).isEmpty)
+    }
+    override func performKeyEquivalent(with event: NSEvent) -> Bool { true }
+}
+
 /// Decoy lock: covers every screen and swallows physical keyboard/mouse input,
 /// while synthetic input and screen captures (automation agents) pass straight through.
 final class FakeLock {
-    private var windows: [NSPanel] = []
+    private var windows: [LockPanel] = []
+    private var fallback = false
+    private var lastKey = Date.distantPast
     private var tap: CFMachPort?
     private var source: CFRunLoopSource?
     private var typed = ""
@@ -205,6 +218,7 @@ final class FakeLock {
         if let source { CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes) }
         CFMachPortInvalidate(port)
         tap = nil; source = nil; typed = ""
+        if fallback { fallback = false; NSApp.deactivate() }
         if let screenObserver { NotificationCenter.default.removeObserver(screenObserver) }
         screenObserver = nil
         windows.forEach { $0.orderOut(nil) }
@@ -227,9 +241,21 @@ final class FakeLock {
         return false
     }
     private func key(_ event: CGEvent) {
-        switch event.getIntegerValueField(.keyboardEventKeycode) {
+        var length = 0
+        var chars = [UniChar](repeating: 0, count: 8)
+        event.keyboardGetUnicodeString(maxStringLength: 8, actualStringLength: &length, unicodeString: &chars)
+        key(code: event.getIntegerValueField(.keyboardEventKeycode), text: String(utf16CodeUnits: chars, count: length),
+            shortcut: !event.flags.intersection([.maskCommand, .maskControl]).isEmpty)
+    }
+    private func key(code: Int64, text: String, shortcut: Bool) {
+        // Keys pressed a while ago (for example to wake the screen) are not part of the code.
+        if Date().timeIntervalSince(lastKey) > 15 { typed = "" }
+        lastKey = Date()
+        switch code {
         case 36, 76:
-            if matches(typed) { unlock(); return }
+            let ok = matches(typed)
+            DebugLog.shared.write("lock code entered match=\(ok) fallback=\(fallback)")
+            if ok { unlock(); return }
             typed = ""
             field?.stringValue = t("Wrong password", "Fel lösenord")
             failures.append(Date())
@@ -238,15 +264,32 @@ final class FakeLock {
         case 51: if !typed.isEmpty { typed.removeLast() }
         case 53: typed = ""
         default:
-            guard event.flags.intersection([.maskCommand, .maskControl]).isEmpty else { return }
-            var length = 0
-            var chars = [UniChar](repeating: 0, count: 8)
-            event.keyboardGetUnicodeString(maxStringLength: 8, actualStringLength: &length, unicodeString: &chars)
-            let text = String(utf16CodeUnits: chars, count: length).filter { !($0.unicodeScalars.first?.properties.generalCategory == .control) }
-            guard typed.count < 64 else { return }
-            typed += text
+            guard !shortcut, typed.count < 64 else { return }
+            typed += text.filter { !($0.unicodeScalars.first?.properties.generalCategory == .control) }
         }
         field?.stringValue = typed.isEmpty ? t("Enter Password", "Ange lösenord") : String(repeating: "●", count: typed.count)
+    }
+
+    /// Called twice a second. The input filter can stop delivering keys (macOS switched it off, or
+    /// another app turned on secure input); then the cover takes focus and reads the code itself,
+    /// so the lock can always be opened. Agents lose keyboard focus while that lasts.
+    func watchdog() {
+        guard let tap else { return }
+        if !CGEvent.tapIsEnabled(tap: tap) {
+            DebugLog.shared.write("lock input filter was off; switching it back on")
+            CGEvent.tapEnable(tap: tap, enable: true)
+        }
+        let needed = !CGEvent.tapIsEnabled(tap: tap) || IsSecureEventInputEnabled()
+        if needed != fallback {
+            fallback = needed
+            DebugLog.shared.write("lock fallback=\(needed) filterOn=\(CGEvent.tapIsEnabled(tap: tap)) secureInput=\(IsSecureEventInputEnabled())")
+            windows.forEach { $0.ignoresMouseEvents = !needed }
+            if !needed { NSApp.deactivate() }
+        }
+        if fallback && !(NSApp.isActive && windows.first?.isKeyWindow == true) {
+            NSApp.activate(ignoringOtherApps: true)
+            windows.first?.makeKeyAndOrderFront(nil)
+        }
     }
 
     private func label(_ size: CGFloat, _ weight: NSFont.Weight, alpha: CGFloat) -> NSTextField {
@@ -260,13 +303,14 @@ final class FakeLock {
         windows.forEach { $0.orderOut(nil) }
         windows = []
         for (index, screen) in NSScreen.screens.enumerated() {
-            let panel = NSPanel(contentRect: screen.frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+            let panel = LockPanel(contentRect: screen.frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
             panel.level = NSWindow.Level(rawValue: Int(CGShieldingWindowLevel()))
+            panel.onKey = { [weak self] code, text, shortcut in self?.key(code: code, text: text, shortcut: shortcut) }
             panel.backgroundColor = .black
             panel.isOpaque = true
             panel.hasShadow = false
             panel.hidesOnDeactivate = false
-            panel.ignoresMouseEvents = true      // synthetic clicks reach the apps underneath
+            panel.ignoresMouseEvents = !fallback // synthetic clicks reach the apps underneath
             panel.sharingType = .none            // invisible to screenshots and screen capture
             panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
             let view = NSView(frame: NSRect(origin: .zero, size: screen.frame.size))
@@ -398,7 +442,7 @@ final class Controller: NSObject, NSApplicationDelegate {
             self.previousIdle = self.idle()
         }
         item.menu = menu
-        DebugLog.shared.write("launch build=2026-11-14-public pid=\(ProcessInfo.processInfo.processIdentifier)")
+        DebugLog.shared.write("launch build=2026-11-16-lock-watchdog pid=\(ProcessInfo.processInfo.processIdentifier)")
         previousIdle = idle()
         // Starting the utility never immediately dims a long-idle desktop.
         waitForActivity = previousIdle >= delay
@@ -417,6 +461,7 @@ final class Controller: NSObject, NSApplicationDelegate {
         if gap > 2 { DebugLog.shared.write("timer gap seconds=\(gap)") }
         if DebugLog.shared.enabled && Date().timeIntervalSince(lastSample) >= 5 { snapshot() }
         fakeLock.updateClock()
+        fakeLock.watchdog()
         if restorePending { restore() }
         let now = idle()
         guard now.isFinite, now >= 0 else { return }
